@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PS3 Fat — Playable Console Mod</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #000; overflow: hidden; font-family: 'Segoe UI', Arial, sans-serif; }
+
+  /* ---------- Console shell ---------- */
+  #console {
+    position: relative;
+    width: min(960px, 96vw);
+    height: min(560px, 90vh);
+    margin: auto;
+    top: 50%;
+    transform: translateY(-50%);
+    background: linear-gradient(#1a1a1e, #0a0a0c);
+    border-radius: 26px;
+    box-shadow: 0 0 60px rgba(30,120,255,.25), inset 0 2px 8px rgba(255,255,255,.08);
+    padding: 18px;
+  }
+  .stripes {
+    position: absolute; left: 18px; top: 18px; bottom: 18px; width: 26px;
+    border-radius: 14px 0 0 14px;
+    background: repeating-linear-gradient(180deg, #2b2b30 0 10px, #111 10px 14px);
+  }
+  .power-led {
+    position: absolute; left: 34px; bottom: 30px; width: 10px; height: 10px;
+    border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;
+  }
+  .power-led.off { background: #333; box-shadow: none; }
+
+  /* ---------- Screen ---------- */
+  #screen {
+    position: absolute; left: 60px; right: 18px; top: 18px; bottom: 18px;
+    background: #05050a; border-radius: 8px; overflow: hidden;
+    box-shadow: inset 0 0 40px #000;
+  }
+  .scanlines {
+    position: absolute; inset: 0; pointer-events: none; z-index: 30;
+    background: repeating-linear-gradient(180deg, rgba(0,0,0,.18) 0 2px, transparent 2px 4px);
+  }
+  #display { position: absolute; inset: 0; z-index: 10; }
+
+  /* ---------- XMB ---------- */
+  .xmb { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 40%, #14325c 0%, #060b18 70%); }
+  .wave {
+    position: absolute; inset: 0; opacity: .35;
+    background: repeating-linear-gradient(115deg, transparent 0 60px, rgba(90,160,255,.12) 60px 70px);
+    animation: waveMove 6s linear infinite;
+  }
+  @keyframes waveMove { from { background-position: 0 0; } to { background-position: -130px 0; } }
+
+  .xmb-cols { position: absolute; inset: 0; display: flex; align-items: center; }
+  .col { flex: 0 0 25%; display: flex; flex-direction: column; align-items: center; gap: 26px; opacity: .35; transition: opacity .15s, transform .15s; }
+  .col.active { opacity: 1; }
+  .item { color: #dfe9ff; font-size: 17px; display: flex; align-items: center; gap: 10px; transition: transform .15s, color .15s; }
+  .item .icon { width: 26px; text-align: center; }
+  .item.selected { transform: scale(1.18); color: #fff; text-shadow: 0 0 8px #7ab0ff; }
+  .xmb-clock { position: absolute; right: 20px; top: 14px; color: #cfe0ff; font-size: 20px; }
+
+  #hint { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; color: #7d93bd; font-size: 12px; z-index: 20; }
+
+  /* ---------- Boot ---------- */
+  .boot { position: absolute; inset: 0; background: #000; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
+  .boot .logo { font-size: 42px; letter-spacing: 8px; color: #e6ecff; animation: fade 2s ease; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  .boot .chime { color: #6d84b4; font-size: 14px; }
+
+  /* ---------- Fake game canvas ---------- */
+  #game { position: absolute; inset: 0; background: #101018; z-index: 15; display: none; }
+  #game canvas { width: 100%; height: 100%; display: block; }
+
+  .btn {
+    position: absolute; bottom: -46px; right: 0; color: #9fb6e0; font-size: 12px; cursor: pointer;
+    background: #14141a; border: 1px solid #2e3546; border-radius: 6px; padding: 4px 10px;
+  }
+  .btn:hover { color: #fff; }
+</style>
+</head>
+<body>
+<div id="console">
+  <div class="stripes"></div>
+  <div class="power-led" id="led"></div>
+  <div id="screen">
+    <div id="display">
+      <!-- Boot screen -->
+      <div class="boot" id="bootScreen">
+        <div class="logo">PLAYSTATION&#174;3</div>
+        <div class="chime" id="bootMsg">Starting up...</div>
+      </div>
+      <!-- XMB -->
+      <div class="xmb" id="xmb" style="display:none;">
+        <div class="wave"></div>
+        <div class="xmb-clock" id="clock">00:00</div>
+        <div class="xmb-cols" id="cols"></div>
+      </div>
+      <!-- Playable mini-game -->
+      <div id="game"><canvas id="gc" width="640" height="360"></canvas></div>
+      <div class="scanlines"></div>
+      <div id="hint"></div>
+    </div>
+    <div class="btn" id="powerBtn">⏻ Power</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var powered = false, view = 'boot', booting = false;
+  var led = document.getElementById('led');
+  var bootScreen = document.getElementById('bootScreen');
+  var xmbEl = document.getElementById('xmb');
+  var gameEl = document.getElementById('game');
+  var hint = document.getElementById('hint');
+  var clockEl = document.getElementById('clock');
+
+  /* ----- XMB data ----- */
+  var columns = [
+    { name: 'Game', items: ['Play Pong (Demo)', 'Trophy Collection', 'Save Data Utility'] },
+    { name: 'Settings', items: ['Display Settings', 'Sound Settings', 'System Update'] },
+    { name: 'Photo', items: ['Photo Gallery', 'Wallpapers'] },
+    { name: 'Music', items: ['Playlists', 'System Sounds'] },
+    { name: 'Video', items: ['Video Library', 'BD/DVD Data'] }
+  ];
+  var colIndex = 0, itemIndex = 1;
+
+  function buildXMB() {
+    var cols = document.getElementById('cols');
+    cols.innerHTML = '';
+    columns.forEach(function (col, ci) {
+      var div = document.createElement('div');
+      div.className = 'col' + (ci === colIndex ? ' active' : '');
+      div.innerHTML = '<div style="color:#9db8e8;font-size:13px;margin-bottom:4px;">' + col.name + '</div>';
+      col.items.forEach(function (it, ii) {
+        var el = document.createElement('div');
+        el.className = 'item' + (ci === colIndex && ii === itemIndex ? ' selected' : '');
+        el.innerHTML = '<span class="icon">▪</span>' + it;
+        div.appendChild(el);
+      });
+      cols.appendChild(div);
+    });
+    hint.textContent = '◀ ▶ columns · ▲ ▼ items · ENTER select · ESC back';
+  }
+
+  function tick() {
+    var d = new Date();
+    clockEl.textContent = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  setInterval(tick, 1000); tick();
+
+  /* ----- Boot sequence ----- */
+  function powerOn() {
+    if (booting || powered) return;
+    powered = true; booting = true; view = 'boot';
+    led.classList.remove('off');
+    bootScreen.style.display = 'flex';
+    xmbEl.style.display = 'none';
+    gameEl.style.display = 'none';
+    hint.textContent = '';
+    bootScreen.querySelector('.logo').style.opacity = 0;
+    setTimeout(function () {
+      bootScreen.querySelector('.logo').style.opacity = 1;
+      document.getElementById('bootMsg').textContent = 'Booting XMB...';
+    }, 300);
+    setTimeout(function () {
+      booting = false; view = 'xmb';
+      bootScreen.style.display = 'none';
+      xmbEl.style.display = 'block';
+      colIndex = 0; itemIndex = 1;
+      buildXMB();
+    }, 2200);
+  }
+
+  function powerOff() {
+    powered = false; view = 'boot';
+    led.classList.add('off');
+    xmbEl.style.display = 'none';
+    gameEl.style.display = 'none';
+    bootScreen.style.display = 'flex';
+    document.getElementById('bootMsg').textContent = 'Console powered off. Press Power to start.';
+    bootScreen.querySelector('.logo').style.opacity = .15;
+    stopGame();
+  }
+
+  document.getElementById('powerBtn').addEventListener('click', function () {
+    powered ? powerOff() : powerOn();
+  });
+
+  /* ----- Selecting XMB items ----- */
+  function selectItem() {
+    var col = columns[colIndex], name = col.items[itemIndex];
+    if (col.name === 'Game' && name === 'Play Pong (Demo)') { startGame(); }
+    else if (name === 'System Update') { hint.textContent = 'System software is up to date (4.91).'; }
+    else if (name === 'Trophy Collection') { hint.textContent = 'Trophies: 1 of 1 — "First Serve" unlocked when you win a Pong rally.'; }
+    else { hint.textContent = name + ': no data. Insert media to browse.'; }
+  }
+
+  /* ----- Playable mini-game: Pong ----- */
+  var running = false, raf = 0, keys = {};
+  var W = 640, H = 360;
+  var st = null;
+  var canvas = document.getElementById('gc'), ctx = canvas.getContext('2d');
+
+  function startGame() {
+    view = 'game';
+    xmbEl.style.display = 'none';
+    gameEl.style.display = 'block';
+    hint.textContent = 'W / S move left paddle · ENTER = pause · ESC = back to XMB';
+    st = {
+      ly: H / 2 - 30, ry: H / 2 - 30, pw: 8, ph: 60,
+      bx: W / 2, by: H / 2, vx: 4, vy: 2.6, ls: 0, rs: 0, paused: false, rally: 0
+    };
+    running = true;
+    cancelAnimationFrame(raf);
+    loop();
+  }
+
+  function stopGame() { running = false; cancelAnimationFrame(raf); }
+
+  function loop() {
+    if (!running) return;
+    if (!st.paused) {
+      if (keys['w']) st.ly -= 6;
+      if (keys['s']) st.ly += 6;
+      st.ly = Math.max(0, Math.min(H - st.ph, st.ly));
+
+      // simple AI
+      var target = st.by - st.ph / 2 + Math.sin(st.bx * 0.05) * 8;
+      st.ry += Math.sign(target - st.ry) * Math.min(4.4, Math.abs(target - st.ry));
+      st.ry = Math.max(0, Math.min(H - st.ph, st.ry));
+
+      st.bx += st.vx; st.by += st.vy;
+      if (st.by < 6 || st.by > H - 6) st.vy = -st.vy;
+
+      if (st.bx < 26 && st.bx > 18 && st.by > st.ly && st.by < st.ly + st.ph && st.vx < 0) {
+        st.vx = -st.vx * 1.03; st.vy += (st.by - (st.ly + st.ph / 2)) * 0.08; st.rally++;
+      }
+      if (st.bx > W - 26 && st.bx < W - 18 && st.by > st.ry && st.by < st.ry + st.ph && st.vx > 0) {
+        st.vx = -st.vx * 1.03; st.vy += (st.by - (st.ry + st.ph / 2)) * 0.08;
+      }
+      if (st.bx < 0) { st.rs++; resetBall(-1); }
+      if (st.bx > W) { st.ls++; resetBall(1); }
+    }
+    draw();
+    raf = requestAnimationFrame(loop);
+  }
+
+  function resetBall(dir) {
+    st.bx = W / 2; st.by = H / 2;
+    st.vx = dir * 4; st.vy = (Math.random() * 4 - 2) || 2;
+  }
+
+  function draw() {
+    ctx.fillStyle = '#101018'; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(255,255,255,.15)'; ctx.setLineDash([8, 10]);
+    ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#dfe9ff';
+    ctx.fillRect(14, st.ly, st.pw, st.ph);
+    ctx.fillRect(W - 22, st.ry, st.pw, st.ph);
+    ctx.beginPath(); ctx.arc(st.bx, st.by, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.font = 'bold 28px Segoe UI, Arial';
+    ctx.fillText(st.ls, W / 2 - 50, 40); ctx.fillText(st.rs, W / 2 + 34, 40);
+    ctx.font = '12px Segoe UI, Arial'; ctx.fillStyle = '#7d93bd';
+    ctx.fillText('Rally: ' + st.rally, W / 2 - 30, H - 12);
+    if (st.paused) {
+      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 30px Segoe UI, Arial';
+      ctx.fillText('PAUSED', W / 2 - 55, H / 2);
+    }
+  }
+
+  /* ----- Input ----- */
+  document.addEventListener('keydown', function (e) {
+    var k = e.key.toLowerCase();
+    keys[k] = true;
+    if (k === 'escape') {
+      if (view === 'game') { stopGame(); view = 'xmb'; gameEl.style.display = 'none'; xmbEl.style.display = 'block'; buildXMB(); }
+      return;
+    }
+    if (!powered || booting) return;
+    if (view === 'xmb') {
+      if (k === 'arrowleft') { colIndex = Math.max(0, colIndex - 1); itemIndex = Math.min(itemIndex, columns[colIndex].items.length - 1); buildXMB(); }
+      else if (k === 'arrowright') { colIndex = Math.min(columns.length - 1, colIndex + 1); itemIndex = Math.min(itemIndex, columns[colIndex].items.length - 1); buildXMB(); }
+      else if (k === 'arrowup') { itemIndex = Math.max(0, itemIndex - 1); buildXMB(); }
+      else if (k === 'arrowdown') { itemIndex = Math.min(columns[colIndex].items.length - 1, itemIndex + 1); buildXMB(); }
+      else if (k === 'enter') { selectItem(); }
+    } else if (view === 'game' && k === 'enter') {
+      st.paused = !st.paused;
+    }
+    if (k.startsWith('arrow') || k === 'enter' || k === ' ') e.preventDefault();
+  });
+  document.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
+
+  // Start powered off
+  powerOff();
+})();
+</script>
+</body>
+</html>
